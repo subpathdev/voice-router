@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/subpathdev/voice-router/internal/speech"
 )
@@ -18,15 +19,31 @@ import (
 const secretText = "Mein geheimer Satz. My secret sentence."
 
 type fakeSpeaker struct {
-	got speech.Request
-	out speech.Speech
-	err error
+	called bool
+	text   speech.Text
+	speed  speech.Speed
+	out    speech.Speech
+	err    error
 }
 
-func (f *fakeSpeaker) Speak(_ context.Context, req speech.Request) (speech.Speech, error) {
-	f.got = req
+func (f *fakeSpeaker) Speak(_ context.Context, text speech.Text, speed speech.Speed) (speech.Speech, error) {
+	f.called, f.text, f.speed = true, text, speed
 	return f.out, f.err
 }
+
+// fakeRecorder counts the calls, by name.
+type fakeRecorder struct {
+	calls  []string
+	spoken speech.Speech
+}
+
+func (f *fakeRecorder) Spoken(s speech.Speech, _ time.Duration) {
+	f.calls = append(f.calls, "spoken")
+	f.spoken = s
+}
+func (f *fakeRecorder) Rejected() { f.calls = append(f.calls, "rejected") }
+func (f *fakeRecorder) TimedOut() { f.calls = append(f.calls, "timeout") }
+func (f *fakeRecorder) Failed()   { f.calls = append(f.calls, "failed") }
 
 type fakeWAV struct{}
 
@@ -45,14 +62,20 @@ func audio(t *testing.T) speech.Speech {
 	return speech.Speech{Audio: a, Segments: []speech.Segment{{Language: de, Runes: 19}, {Language: en, Runes: 20}}}
 }
 
-func newHandler(t *testing.T, sp *fakeSpeaker) (http.Handler, *bytes.Buffer) {
+func newHandler(t *testing.T, sp *fakeSpeaker) (http.Handler, *bytes.Buffer, *fakeRecorder) {
 	t.Helper()
 	logs := new(bytes.Buffer)
-	h, err := New(sp, Options{WAV: fakeWAV{}, Logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	rec := &fakeRecorder{}
+	metrics := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "metrics here") })
+	h, err := New(sp, fakeWAV{},
+		WithLogger(slog.New(slog.NewJSONHandler(logs, nil))),
+		WithRecorder(rec),
+		WithMetrics(metrics),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return h, logs
+	return h, logs, rec
 }
 
 func post(t *testing.T, h http.Handler, body string) *httptest.ResponseRecorder {
@@ -93,7 +116,7 @@ func TestCreateSpeech(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sp := &fakeSpeaker{out: audio(t)}
-			h, logs := newHandler(t, sp)
+			h, logs, recorder := newHandler(t, sp)
 			rec := post(t, h, body(t, tt.fields))
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status %d: %s", rec.Code, rec.Body)
@@ -104,11 +127,14 @@ func TestCreateSpeech(t *testing.T) {
 			if rec.Body.String() != tt.wantBody {
 				t.Errorf("body = %q, want %q", rec.Body, tt.wantBody)
 			}
-			if sp.got.Text != secretText || sp.got.Speed.Float() != tt.wantSpeed {
-				t.Errorf("speaker got %+v", sp.got)
+			if want, _ := speech.ParseText(secretText); sp.text != want || sp.speed.Float() != tt.wantSpeed {
+				t.Errorf("speaker got %v at %v", sp.text, sp.speed.Float())
 			}
 			if !strings.Contains(logs.String(), `"segments":"de,en"`) || !strings.Contains(logs.String(), `"runes":39`) {
 				t.Errorf("log line missing segments: %s", logs)
+			}
+			if strings.Join(recorder.calls, ",") != "spoken" || len(recorder.spoken.Segments) != 2 {
+				t.Errorf("recorder got %v, %v", recorder.calls, recorder.spoken.Segments)
 			}
 			assertNoText(t, logs.String(), rec.Body.String())
 		})
@@ -125,6 +151,7 @@ func TestCreateSpeechRejects(t *testing.T) {
 		{"mp3", body(t, map[string]any{"model": "auto", "input": secretText, "response_format": "mp3"}), "response_format"},
 		{"no input", body(t, map[string]any{"model": "auto"}), "input"},
 		{"empty input", body(t, map[string]any{"model": "auto", "input": ""}), "input"},
+		{"only spaces", body(t, map[string]any{"model": "auto", "input": "   "}), "input is empty"},
 		{"too long", body(t, map[string]any{"model": "auto", "input": strings.Repeat("a", 4097)}), "input"},
 		{"speed too fast", body(t, map[string]any{"model": "auto", "input": secretText, "speed": 5}), "speed"},
 		{"not JSON", "{", ""},
@@ -133,7 +160,7 @@ func TestCreateSpeechRejects(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sp := &fakeSpeaker{out: audio(t)}
-			h, logs := newHandler(t, sp)
+			h, logs, recorder := newHandler(t, sp)
 			rec := post(t, h, tt.body)
 			if rec.Code != http.StatusBadRequest && rec.Code != http.StatusRequestEntityTooLarge {
 				t.Fatalf("status %d: %s", rec.Code, rec.Body)
@@ -147,8 +174,11 @@ func TestCreateSpeechRejects(t *testing.T) {
 			if !strings.Contains(e.Error.Message, tt.want) {
 				t.Errorf("message %q doesn't mention %q", e.Error.Message, tt.want)
 			}
-			if sp.got.Text != "" {
+			if sp.called {
 				t.Error("the speaker was called")
+			}
+			if strings.Join(recorder.calls, ",") != "rejected" {
+				t.Errorf("recorder got %v, want rejected", recorder.calls)
 			}
 			assertNoText(t, logs.String(), rec.Body.String())
 		})
@@ -161,17 +191,21 @@ func TestCreateSpeechErrors(t *testing.T) {
 		err  error
 		code int
 		typ  string
+		call string
 	}{
-		{"empty after trimming", speech.ErrEmptyInput, http.StatusBadRequest, "invalid_request_error"},
-		{"speaches down", fmt.Errorf("segment 1 of 2 (de): %w: connection refused", speech.ErrSynthesis), http.StatusBadGateway, "upstream_error"},
-		{"timeout", fmt.Errorf("%w: %w", speech.ErrSynthesis, context.DeadlineExceeded), http.StatusGatewayTimeout, "timeout"},
+		{"nothing to speak", speech.ErrEmptyText, http.StatusBadRequest, "invalid_request_error", "rejected"},
+		{"speaches down", fmt.Errorf("segment 1 of 2 (de): %w: connection refused", speech.ErrSynthesis), http.StatusBadGateway, "upstream_error", "failed"},
+		{"timeout", fmt.Errorf("%w: %w", speech.ErrSynthesis, context.DeadlineExceeded), http.StatusGatewayTimeout, "timeout", "timeout"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h, logs := newHandler(t, &fakeSpeaker{err: tt.err})
+			h, logs, recorder := newHandler(t, &fakeSpeaker{err: tt.err})
 			rec := post(t, h, body(t, map[string]any{"model": "auto", "input": secretText}))
 			if rec.Code != tt.code || !strings.Contains(rec.Body.String(), `"type":"`+tt.typ+`"`) {
 				t.Errorf("got %d %s, want %d %s", rec.Code, rec.Body, tt.code, tt.typ)
+			}
+			if strings.Join(recorder.calls, ",") != tt.call {
+				t.Errorf("recorder got %v, want %s", recorder.calls, tt.call)
 			}
 			assertNoText(t, logs.String(), rec.Body.String())
 		})
@@ -180,12 +214,11 @@ func TestCreateSpeechErrors(t *testing.T) {
 
 func TestHealthAndMetrics(t *testing.T) {
 	sp := &fakeSpeaker{out: audio(t)}
-	h, _ := newHandler(t, sp)
-	post(t, h, body(t, map[string]any{"model": "auto", "input": secretText}))
+	h, _, _ := newHandler(t, sp)
 
 	for path, want := range map[string]string{
 		"/healthz": "ok",
-		"/metrics": `voice_router_segments_total{language="en"} 1`,
+		"/metrics": "metrics here",
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -202,11 +235,30 @@ func TestHealthAndMetrics(t *testing.T) {
 }
 
 func TestNewNeedsParts(t *testing.T) {
-	if _, err := New(nil, Options{WAV: fakeWAV{}}); err == nil {
+	if _, err := New(nil, fakeWAV{}); err == nil {
 		t.Error("accepted a nil speaker")
 	}
-	if _, err := New(&fakeSpeaker{}, Options{}); err == nil {
+	if _, err := New(&fakeSpeaker{}, nil); err == nil {
 		t.Error("accepted no WAV encoder")
+	}
+}
+
+// Without options: no logs, nothing counted, no /metrics, and speech still works.
+func TestDefaults(t *testing.T) {
+	h, err := New(&fakeSpeaker{out: audio(t)}, fakeWAV{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := post(t, h, body(t, map[string]any{"model": "auto", "input": secretText})); rec.Code != http.StatusOK {
+		t.Errorf("speech: %d", rec.Code)
+	}
+	if rec := post(t, h, "{"); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad JSON: %d", rec.Code)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("GET /metrics = %d, want 404", rec.Code)
 	}
 }
 

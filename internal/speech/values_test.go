@@ -2,6 +2,8 @@ package speech
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -52,6 +54,40 @@ func TestParseVoice(t *testing.T) {
 		if tt.ok && v.String() != tt.in {
 			t.Errorf("ParseVoice(%q).String() = %q", tt.in, v)
 		}
+	}
+}
+
+func TestParseText(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want error
+	}{
+		{"sentence", "Hallo Jan.", nil},
+		{"exactly the limit", strings.Repeat("ä", MaxTextRunes), nil},
+		{"one over the limit", strings.Repeat("ä", MaxTextRunes+1), ErrTextTooLong},
+		{"empty", "", ErrEmptyText},
+		{"only spaces", " \n\t ", ErrEmptyText},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			text, err := ParseText(tt.in)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+			if (err != nil) != text.IsZero() {
+				t.Errorf("IsZero() = %v with err %v", text.IsZero(), err)
+			}
+		})
+	}
+	text, _ := ParseText("Mein geheimer Satz.")
+	for _, out := range []string{text.String(), fmt.Sprint(text), fmt.Sprintf("%v %+v %#v", text, struct{ T Text }{text}, text)} {
+		if strings.Contains(out, "geheim") {
+			t.Errorf("Text prints its content: %q", out)
+		}
+	}
+	if text.String() != "[text, 19 characters]" {
+		t.Errorf("String() = %q", text.String())
 	}
 }
 

@@ -18,17 +18,16 @@ func TestLoadDefaults(t *testing.T) {
 	if c.Addr != ":8080" || c.SpeachesURL != "http://10.42.0.1:11436" || c.Timeout != 170*time.Second {
 		t.Errorf("config = %+v", c)
 	}
-	s := c.Speech
-	if s.Fallback.String() != "de" || s.MinConfidence != 0.7 || s.MinWords != 3 || s.Rate.Hz() != 22050 || s.Pause != 150*time.Millisecond {
-		t.Errorf("speech settings = %+v", s)
+	if c.Fallback.String() != "de" || c.MinConfidence != 0.7 || c.MinWords != 3 || c.Rate.Hz() != 22050 || c.Pause != 150*time.Millisecond {
+		t.Errorf("config = %+v", c)
 	}
 	if len(c.Languages) != 2 || c.Languages[0].String() != "de" || c.Languages[1].String() != "en" {
 		t.Errorf("languages = %v", c.Languages)
 	}
-	if v := s.Voices[c.Languages[1]]; v.String() != "speaches-ai/piper-en_US-ryan-high:ryan" {
+	if v := c.Voices[c.Languages[1]]; v.String() != "speaches-ai/piper-en_US-ryan-high:ryan" {
 		t.Errorf("English voice = %v", v)
 	}
-	if v := s.Voices[c.Languages[0]]; v.String() != "speaches-ai/piper-de_DE-thorsten-medium:thorsten" {
+	if v := c.Voices[c.Languages[0]]; v.String() != "speaches-ai/piper-de_DE-thorsten-medium:thorsten" {
 		t.Errorf("German voice = %v", v)
 	}
 }
@@ -48,8 +47,8 @@ func TestLoadOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Addr != "127.0.0.1:9000" || c.Speech.Fallback.String() != "en" || c.Speech.MinConfidence != 0.85 ||
-		c.Speech.MinWords != 0 || c.Speech.Rate.Hz() != 24000 || c.Speech.Pause != 0 || c.Timeout != time.Minute {
+	if c.Addr != "127.0.0.1:9000" || c.Fallback.String() != "en" || c.MinConfidence != 0.85 ||
+		c.MinWords != 0 || c.Rate.Hz() != 24000 || c.Pause != 0 || c.Timeout != time.Minute {
 		t.Errorf("config = %+v", c)
 	}
 	if c.Languages[0].String() != "en" {

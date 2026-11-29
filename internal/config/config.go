@@ -17,20 +17,26 @@ const (
 	DefaultAddr          = ":8080"
 	DefaultVoices        = "de=speaches-ai/piper-de_DE-thorsten-medium:thorsten,en=speaches-ai/piper-en_US-ryan-high:ryan"
 	DefaultFallback      = "de"
-	DefaultMinConfidence = 0.7
-	DefaultMinWords      = 3
+	DefaultMinConfidence = speech.DefaultMinConfidence
+	DefaultMinWords      = speech.DefaultMinWords
 	DefaultSampleRate    = 22050
-	DefaultPause         = 150 * time.Millisecond
+	DefaultPause         = speech.DefaultPause
 	DefaultTimeout       = 170 * time.Second
 )
 
-// Config is the checked settings. A plain config struct.
+// Config is the checked settings. A plain config struct: Load has checked every field,
+// and the parts with a rule are typed values.
 type Config struct {
 	Addr        string
 	SpeachesURL string
-	Speech      speech.Settings
-	// Languages lists the languages of Speech.Voices, fallback first.
-	Languages []speech.Language
+	// Voices maps each language to its voice; Languages lists them, fallback first.
+	Voices        map[speech.Language]speech.Voice
+	Languages     []speech.Language
+	Fallback      speech.Language
+	Rate          speech.SampleRate
+	MinConfidence float64
+	MinWords      int
+	Pause         time.Duration
 	// Timeout caps one call to speaches, including waking its host.
 	Timeout time.Duration
 }
@@ -102,15 +108,13 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, err
 	}
+	c.Voices = voices
 	c.Languages = langs
-	c.Speech = speech.Settings{
-		Voices:        voices,
-		Fallback:      fallback,
-		MinConfidence: minConf,
-		MinWords:      minWords,
-		Rate:          rate,
-		Pause:         pause,
-	}
+	c.Fallback = fallback
+	c.Rate = rate
+	c.MinConfidence = minConf
+	c.MinWords = minWords
+	c.Pause = pause
 	return c, nil
 }
 

@@ -14,7 +14,7 @@ func TestEncode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := Encoder{}.Encode(a)
+	got := New().Encode(a)
 
 	want := new(bytes.Buffer)
 	want.WriteString("RIFF")
@@ -30,7 +30,7 @@ func TestEncode(t *testing.T) {
 	if !bytes.Equal(got, want.Bytes()) {
 		t.Errorf("Encode\n got % x\nwant % x", got, want.Bytes())
 	}
-	if (Encoder{}).ContentType() != "audio/wav" {
+	if New().ContentType() != "audio/wav" {
 		t.Error("content type")
 	}
 }

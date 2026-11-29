@@ -61,14 +61,15 @@ Releases: CI works out the next version from conventional commits with [svu](htt
 
 | Package | Layer | What it holds |
 | :--- | :--- | :--- |
-| `internal/speech` | Domain | Values (`Language`, `Voice`, `Speed`, `SampleRate`, `Audio`), the sentence and language rules, the `Service`, and the ports `Detector` and `Synthesizer` |
+| `internal/speech` | Domain | Values (`Text`, which prints redacted, `Language`, `Voice`, `Speed`, `SampleRate`, `Audio`), the sentence and language rules, the `Service` (`NewService(detector, synthesizer, voices, fallback, rate, options…)`), and the ports `Detector` and `Synthesizer` |
 | `internal/lingua` | Adapter | `Detector` with lingua-go, limited to the configured languages |
 | `internal/speaches` | Adapter | `Synthesizer`: speaches' `/v1/audio/speech`, always PCM at the configured rate |
 | `internal/wav` | Adapter | WAV file writer |
-| `internal/httpapi` | Transport | HTTP handlers on the generated interface, request validation, metrics |
+| `internal/metrics` | Adapter | Prometheus counters and the `/metrics` handler, behind the `Recorder` the handlers need |
+| `internal/httpapi` | Transport | HTTP handlers on the generated interface and request validation. It needs a `Speaker` and an `Encoder`; logger, `Recorder` and metrics handler are functional options |
 | `internal/httpapi/oapi` | Generated | oapi-codegen output from `api/openapi.yaml`; never edited by hand |
 | `internal/config` | | Reads and checks the environment |
-| `cmd/voice-router` | `main` | Wires the parts (`app`) and serves |
+| `cmd/voice-router` | `main` | `app` holds the parts (config, service, encoder, metrics, logger); `serve` builds the HTTP handler and serves |
 
 Tests: table tests for the rules (`internal/speech`), the real lingua models (`internal/lingua`), the speaches client against a test server, handlers against a fake `Speaker`, and one end-to-end test of the whole service against a fake speaches (`cmd/voice-router`). The handler and end-to-end tests also check that the text never reaches the log or an error body.
 

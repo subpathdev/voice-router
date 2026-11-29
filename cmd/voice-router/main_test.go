@@ -80,6 +80,18 @@ func TestEndToEnd(t *testing.T) {
 		t.Errorf("sample rate %d", rate)
 	}
 
+	resp, err = http.Get("http://" + ln.Addr().String() + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	for _, want := range []string{`voice_router_segments_total{language="de"} 1`, `voice_router_segments_total{language="en"} 1`, `voice_router_requests_total{result="ok"} 1`} {
+		if !strings.Contains(string(metrics), want) {
+			t.Errorf("/metrics lacks %q", want)
+		}
+	}
+
 	cancel()
 	select {
 	case err := <-done:
