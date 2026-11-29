@@ -12,15 +12,14 @@ import (
 	"unicode/utf8"
 )
 
-// MaxInputRunes is the longest text one request may carry (OpenAI's limit).
-const MaxInputRunes = 4096
+// ErrSynthesis wraps a failure of the Synthesizer. Adapters wrap it too.
+var ErrSynthesis = errors.New("speech synthesis failed")
 
-// Errors from Speak.
-var (
-	ErrEmptyInput   = errors.New("input is empty")
-	ErrInputTooLong = fmt.Errorf("input is longer than %d characters", MaxInputRunes)
-	// ErrSynthesis wraps a failure of the Synthesizer. Adapters wrap it too.
-	ErrSynthesis = errors.New("speech synthesis failed")
+// Defaults of the options.
+const (
+	DefaultMinConfidence = 0.7
+	DefaultMinWords      = 3
+	DefaultPause         = 150 * time.Millisecond
 )
 
 // Guess is a detector's best language for a text and how sure it is (0 to 1).
@@ -50,28 +49,6 @@ type Synthesizer interface {
 	Synthesize(ctx context.Context, u Utterance) (Audio, error)
 }
 
-// Settings configure the Service. A plain config struct, checked by NewService.
-type Settings struct {
-	// Voices maps each language to its voice. The detector should know the same languages.
-	Voices map[Language]Voice
-	// Fallback is used when a sentence's language is unsure, too short, or has no voice.
-	Fallback Language
-	// MinConfidence is how sure the detector must be (0 to 1) to leave Fallback.
-	MinConfidence float64
-	// MinWords is how many words a sentence needs to leave Fallback.
-	MinWords int
-	// Rate is the sample rate asked of the Synthesizer and returned.
-	Rate SampleRate
-	// Pause is the silence put between two runs in different languages.
-	Pause time.Duration
-}
-
-// Request is one text to speak. A plain input struct, checked by Speak.
-type Request struct {
-	Text  string
-	Speed Speed
-}
-
 // Segment is a run of sentences spoken in one language, as reported in Speech.
 type Segment struct {
 	Language Language
@@ -87,79 +64,115 @@ type Speech struct {
 
 // Service speaks texts that mix languages.
 type Service interface {
-	Speak(ctx context.Context, req Request) (Speech, error)
+	Speak(ctx context.Context, text Text, speed Speed) (Speech, error)
 }
+
+// Option changes one of the language rule's thresholds or the pause.
+type Option func(*service)
+
+// WithMinConfidence is how sure the detector must be (0 to 1) to leave the fallback
+// language. Default DefaultMinConfidence. A plain float: 0 is a valid threshold, so a
+// value type would have no zero value to reject. NewService checks the range.
+func WithMinConfidence(x float64) Option { return func(s *service) { s.minConfidence = x } }
+
+// WithMinWords is how many words a sentence needs to leave the fallback language.
+// Default DefaultMinWords; 0 turns the check off. NewService rejects a negative count.
+func WithMinWords(n int) Option { return func(s *service) { s.minWords = n } }
+
+// WithPause is the silence put between two runs in different languages, 0 to 2 s.
+// Default DefaultPause.
+func WithPause(d time.Duration) Option { return func(s *service) { s.pauseLength = d } }
 
 type service struct {
-	detector    Detector
-	synthesizer Synthesizer
-	settings    Settings
-	pause       Audio
+	detector      Detector
+	synthesizer   Synthesizer
+	voices        map[Language]Voice
+	fallback      Language
+	rate          SampleRate
+	minConfidence float64
+	minWords      int
+	pauseLength   time.Duration
+	pause         Audio
 }
 
-// NewService checks the settings and returns the Service.
-func NewService(d Detector, s Synthesizer, cfg Settings) (Service, error) {
+// NewService returns the Service. voices maps each language to its voice (at least the
+// fallback's; the detector should know the same languages); fallback is used for unsure
+// or short sentences and for languages without a voice; rate is asked of the
+// Synthesizer and returned.
+func NewService(d Detector, s Synthesizer, voices map[Language]Voice, fallback Language, rate SampleRate, opts ...Option) (Service, error) {
 	if d == nil || s == nil {
 		return nil, errors.New("speech: a Detector and a Synthesizer are required")
 	}
-	if cfg.Rate.IsZero() {
+	if rate.IsZero() {
 		return nil, errors.New("speech: no sample rate")
 	}
-	if cfg.MinConfidence < 0 || cfg.MinConfidence > 1 {
-		return nil, fmt.Errorf("speech: min confidence %v is not between 0 and 1", cfg.MinConfidence)
+	svc := &service{
+		detector:      d,
+		synthesizer:   s,
+		voices:        make(map[Language]Voice, len(voices)),
+		fallback:      fallback,
+		rate:          rate,
+		minConfidence: DefaultMinConfidence,
+		minWords:      DefaultMinWords,
+		pauseLength:   DefaultPause,
 	}
-	if cfg.MinWords < 0 {
-		return nil, fmt.Errorf("speech: min words %d is negative", cfg.MinWords)
-	}
-	if cfg.Pause < 0 || cfg.Pause > 2*time.Second {
-		return nil, fmt.Errorf("speech: pause %v is not between 0 and 2s", cfg.Pause)
-	}
-	voices := make(map[Language]Voice, len(cfg.Voices))
-	for l, v := range cfg.Voices {
+	for l, v := range voices {
 		if l.IsZero() || v.IsZero() {
 			return nil, errors.New("speech: a voice entry has no language or no voice")
 		}
-		voices[l] = v
+		svc.voices[l] = v
 	}
-	if _, ok := voices[cfg.Fallback]; !ok {
-		return nil, fmt.Errorf("speech: no voice for the fallback language %q", cfg.Fallback)
+	if _, ok := svc.voices[fallback]; fallback.IsZero() || !ok {
+		return nil, fmt.Errorf("speech: no voice for the fallback language %q", fallback)
 	}
-	cfg.Voices = voices
-	samples := int(cfg.Pause * time.Duration(cfg.Rate.Hz()) / time.Second)
-	pause, err := NewAudio(cfg.Rate, make([]byte, 2*samples))
+	for _, o := range opts {
+		o(svc)
+	}
+	if svc.minConfidence < 0 || svc.minConfidence > 1 {
+		return nil, fmt.Errorf("speech: min confidence %v is not between 0 and 1", svc.minConfidence)
+	}
+	if svc.minWords < 0 {
+		return nil, fmt.Errorf("speech: min words %d is negative", svc.minWords)
+	}
+	if svc.pauseLength < 0 || svc.pauseLength > 2*time.Second {
+		return nil, fmt.Errorf("speech: pause %v is not between 0 and 2s", svc.pauseLength)
+	}
+	samples := int(svc.pauseLength * time.Duration(rate.Hz()) / time.Second)
+	pause, err := NewAudio(rate, make([]byte, 2*samples))
 	if err != nil {
 		return nil, err
 	}
-	return &service{detector: d, synthesizer: s, settings: cfg, pause: pause}, nil
+	svc.pause = pause
+	return svc, nil
 }
 
 // Speak cuts the text into sentences, gives each a language, and joins the audio of
 // each run of one language, with a short pause where the language changes.
-func (s *service) Speak(ctx context.Context, req Request) (Speech, error) {
-	if req.Speed.IsZero() {
+func (s *service) Speak(ctx context.Context, text Text, speed Speed) (Speech, error) {
+	if text.IsZero() {
+		return Speech{}, ErrEmptyText
+	}
+	if speed.IsZero() {
 		return Speech{}, ErrInvalidSpeed
 	}
-	if utf8.RuneCountInString(req.Text) > MaxInputRunes {
-		return Speech{}, ErrInputTooLong
-	}
-	runs := s.plan(req.Text)
+	runs := s.plan(text.s)
 	if len(runs) == 0 {
-		return Speech{}, ErrEmptyInput
+		return Speech{}, ErrEmptyText
 	}
 	var pcm []byte
 	segments := make([]Segment, 0, len(runs))
 	for i, r := range runs {
 		audio, err := s.synthesizer.Synthesize(ctx, Utterance{
-			Voice: s.settings.Voices[r.lang],
+			Voice: s.voices[r.lang],
 			Text:  r.text,
-			Rate:  s.settings.Rate,
-			Speed: req.Speed,
+			Rate:  s.rate,
+			Speed: speed,
 		})
 		if err != nil {
 			return Speech{}, fmt.Errorf("segment %d of %d (%s): %w", i+1, len(runs), r.lang, err)
 		}
-		if audio.Rate() != s.settings.Rate {
-			return Speech{}, fmt.Errorf("%w: got audio at %s, asked for %s", ErrSynthesis, audio.Rate(), s.settings.Rate)
+		if audio.Rate() != s.rate {
+			return Speech{}, fmt.Errorf("%w: got audio at %s, asked for %s", ErrSynthesis, audio.Rate(), s.rate)
 		}
 		if i > 0 {
 			pcm = append(pcm, s.pause.pcm...)
@@ -167,7 +180,7 @@ func (s *service) Speak(ctx context.Context, req Request) (Speech, error) {
 		pcm = append(pcm, audio.pcm...)
 		segments = append(segments, Segment{Language: r.lang, Runes: utf8.RuneCountInString(r.text)})
 	}
-	return Speech{Audio: Audio{rate: s.settings.Rate, pcm: pcm}, Segments: segments}, nil
+	return Speech{Audio: Audio{rate: s.rate, pcm: pcm}, Segments: segments}, nil
 }
 
 type run struct {
@@ -194,15 +207,15 @@ func (s *service) plan(text string) []run {
 // language is the rule for one sentence: the detected language if the detector is sure
 // enough, the sentence long enough and there is a voice for it; else the fallback.
 func (s *service) language(sentence string) Language {
-	if countWords(sentence) < s.settings.MinWords {
-		return s.settings.Fallback
+	if countWords(sentence) < s.minWords {
+		return s.fallback
 	}
 	g, ok := s.detector.Detect(sentence)
-	if !ok || g.Confidence < s.settings.MinConfidence {
-		return s.settings.Fallback
+	if !ok || g.Confidence < s.minConfidence {
+		return s.fallback
 	}
-	if _, ok := s.settings.Voices[g.Language]; !ok {
-		return s.settings.Fallback
+	if _, ok := s.voices[g.Language]; !ok {
+		return s.fallback
 	}
 	return g.Language
 }

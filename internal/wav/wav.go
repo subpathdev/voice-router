@@ -9,11 +9,20 @@ import (
 
 const headerSize = 44
 
-// Encoder writes WAV files. It has no state; the zero value is ready to use.
-type Encoder struct{}
+// Encoder writes audio as WAV files.
+type Encoder interface {
+	// Encode returns a complete WAV file with the audio's samples.
+	Encode(a speech.Audio) []byte
+	// ContentType is the MIME type of the files Encode writes.
+	ContentType() string
+}
 
-// Encode returns a complete WAV file with the audio's samples.
-func (Encoder) Encode(a speech.Audio) []byte {
+type encoder struct{}
+
+// New returns an Encoder.
+func New() Encoder { return encoder{} }
+
+func (encoder) Encode(a speech.Audio) []byte {
 	pcm := a.PCM()
 	rate := uint32(a.Rate().Hz())
 	const channels, bits = 1, 16
@@ -34,5 +43,4 @@ func (Encoder) Encode(a speech.Audio) []byte {
 	return append(out, pcm...)
 }
 
-// ContentType is the MIME type of the files Encode writes.
-func (Encoder) ContentType() string { return "audio/wav" }
+func (encoder) ContentType() string { return "audio/wav" }

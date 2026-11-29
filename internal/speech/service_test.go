@@ -79,15 +79,18 @@ func (f *fakeSynth) Synthesize(_ context.Context, u Utterance) (Audio, error) {
 	return NewAudio(rate, pcm)
 }
 
-func settings() Settings {
-	return Settings{
-		Voices:        map[Language]Voice{de: deVoice, en: enVoice},
-		Fallback:      de,
-		MinConfidence: 0.7,
-		MinWords:      3,
-		Rate:          testRate,
-		Pause:         time.Millisecond, // 8 samples at 8000 Hz
+func voices() map[Language]Voice { return map[Language]Voice{de: deVoice, en: enVoice} }
+
+// testPause is 8 samples at 8000 Hz.
+var testPause = WithPause(time.Millisecond)
+
+func mustText(t *testing.T, s string) Text {
+	t.Helper()
+	text, err := ParseText(s)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return text
 }
 
 func TestLanguageRule(t *testing.T) {
@@ -115,7 +118,7 @@ func TestLanguageRule(t *testing.T) {
 			if tt.guess != nil {
 				det[tt.sentence] = *tt.guess
 			}
-			svc := newTestService(t, det, &fakeSynth{}, settings())
+			svc := newTestService(t, det, &fakeSynth{})
 			if got := svc.language(tt.sentence); got != tt.want {
 				t.Errorf("language(%q) = %s, want %s", tt.sentence, got, tt.want)
 			}
@@ -133,7 +136,7 @@ func TestPlanJoinsRunsOfOneLanguage(t *testing.T) {
 		"It is fine now.":          {en, 0.8},
 		"Noch Fragen?":             {de, 0.9},
 	}
-	svc := newTestService(t, det, &fakeSynth{}, settings())
+	svc := newTestService(t, det, &fakeSynth{})
 	got := svc.plan("Hallo Jan, hier ist es. Ich habe nachgeschaut. The pod restarted twice. It is fine now. Noch Fragen?")
 	want := []run{
 		{de, "Hallo Jan, hier ist es. Ich habe nachgeschaut."},
@@ -148,10 +151,10 @@ func TestPlanJoinsRunsOfOneLanguage(t *testing.T) {
 func TestSpeak(t *testing.T) {
 	det := fakeDetector{"This is English.": {en, 0.9}}
 	synth := &fakeSynth{}
-	svc := newTestService(t, det, synth, settings())
+	svc := newTestService(t, det, synth)
 	speed, _ := ParseSpeed(1.5)
 
-	out, err := svc.Speak(context.Background(), Request{Text: "Hallo. This is English.", Speed: speed})
+	out, err := svc.Speak(context.Background(), mustText(t, "Hallo. This is English."), speed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,71 +185,95 @@ func TestSpeak(t *testing.T) {
 
 func TestSpeakErrors(t *testing.T) {
 	synthErr := errors.New("boom")
+	hallo := mustText(t, "Hallo.")
 	tests := []struct {
 		name  string
-		req   Request
+		text  Text
+		speed Speed
 		synth *fakeSynth
 		want  error
 	}{
-		{"empty", Request{Text: "  \n ", Speed: NormalSpeed()}, &fakeSynth{}, ErrEmptyInput},
-		{"too long", Request{Text: strings.Repeat("ä", MaxInputRunes+1), Speed: NormalSpeed()}, &fakeSynth{}, ErrInputTooLong},
-		{"zero speed", Request{Text: "Hallo."}, &fakeSynth{}, ErrInvalidSpeed},
-		{"synthesizer fails", Request{Text: "Hallo.", Speed: NormalSpeed()}, &fakeSynth{err: synthErr}, synthErr},
-		{"wrong sample rate", Request{Text: "Hallo.", Speed: NormalSpeed()}, &fakeSynth{rate: mustRate(16000)}, ErrSynthesis},
+		{"zero text", Text{}, NormalSpeed(), &fakeSynth{}, ErrEmptyText},
+		{"zero speed", hallo, Speed{}, &fakeSynth{}, ErrInvalidSpeed},
+		{"synthesizer fails", hallo, NormalSpeed(), &fakeSynth{err: synthErr}, synthErr},
+		{"wrong sample rate", hallo, NormalSpeed(), &fakeSynth{rate: mustRate(16000)}, ErrSynthesis},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			svc := newTestService(t, fakeDetector{}, tt.synth, settings())
-			if _, err := svc.Speak(context.Background(), tt.req); !errors.Is(err, tt.want) {
+			svc := newTestService(t, fakeDetector{}, tt.synth)
+			if _, err := svc.Speak(context.Background(), tt.text, tt.speed); !errors.Is(err, tt.want) {
 				t.Errorf("err = %v, want %v", err, tt.want)
 			}
 		})
 	}
-	t.Run("exactly the limit", func(t *testing.T) {
-		svc := newTestService(t, fakeDetector{}, &fakeSynth{}, settings())
-		if _, err := svc.Speak(context.Background(), Request{Text: strings.Repeat("ä", MaxInputRunes), Speed: NormalSpeed()}); err != nil {
+	t.Run("text of only a list number", func(t *testing.T) {
+		svc := newTestService(t, fakeDetector{}, &fakeSynth{})
+		if _, err := svc.Speak(context.Background(), mustText(t, "42."), NormalSpeed()); err != nil {
 			t.Errorf("err = %v", err)
 		}
 	})
 }
 
-func TestNewServiceChecksSettings(t *testing.T) {
+func TestNewServiceChecks(t *testing.T) {
 	tests := []struct {
-		name   string
-		change func(*Settings)
+		name     string
+		voices   map[Language]Voice
+		fallback Language
+		rate     SampleRate
+		opts     []Option
 	}{
-		{"no rate", func(s *Settings) { s.Rate = SampleRate{} }},
-		{"confidence above 1", func(s *Settings) { s.MinConfidence = 1.1 }},
-		{"negative words", func(s *Settings) { s.MinWords = -1 }},
-		{"long pause", func(s *Settings) { s.Pause = 3 * time.Second }},
-		{"fallback without voice", func(s *Settings) { s.Fallback = fr }},
-		{"zero voice", func(s *Settings) { s.Voices[fr] = Voice{} }},
+		{"no rate", voices(), de, SampleRate{}, nil},
+		{"fallback without voice", voices(), fr, testRate, nil},
+		{"no fallback", voices(), Language{}, testRate, nil},
+		{"zero voice", map[Language]Voice{de: deVoice, fr: {}}, de, testRate, nil},
+		{"confidence above 1", voices(), de, testRate, []Option{WithMinConfidence(1.1)}},
+		{"negative confidence", voices(), de, testRate, []Option{WithMinConfidence(-0.1)}},
+		{"negative words", voices(), de, testRate, []Option{WithMinWords(-1)}},
+		{"long pause", voices(), de, testRate, []Option{WithPause(3 * time.Second)}},
+		{"negative pause", voices(), de, testRate, []Option{WithPause(-time.Millisecond)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := settings()
-			tt.change(&s)
-			if _, err := NewService(fakeDetector{}, &fakeSynth{}, s); err == nil {
-				t.Error("NewService accepted bad settings")
+			if _, err := NewService(fakeDetector{}, &fakeSynth{}, tt.voices, tt.fallback, tt.rate, tt.opts...); err == nil {
+				t.Error("NewService accepted it")
 			}
 		})
 	}
-	if _, err := NewService(nil, &fakeSynth{}, settings()); err == nil {
+	if _, err := NewService(nil, &fakeSynth{}, voices(), de, testRate); err == nil {
 		t.Error("NewService accepted a nil detector")
 	}
+	t.Run("defaults", func(t *testing.T) {
+		svc, err := NewService(fakeDetector{}, &fakeSynth{}, voices(), de, testRate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := svc.(*service)
+		if s.minConfidence != DefaultMinConfidence || s.minWords != DefaultMinWords || s.pause.Duration() != DefaultPause {
+			t.Errorf("defaults = %v %v %v", s.minConfidence, s.minWords, s.pause.Duration())
+		}
+	})
+	t.Run("zero thresholds are allowed", func(t *testing.T) {
+		if _, err := NewService(fakeDetector{}, &fakeSynth{}, voices(), de, testRate,
+			WithMinConfidence(0), WithMinWords(0), WithPause(0)); err != nil {
+			t.Errorf("err = %v", err)
+		}
+	})
 	t.Run("keeps its own copy of the voices", func(t *testing.T) {
-		s := settings()
-		svc := newTestService(t, fakeDetector{"This is English.": {en, 0.9}}, &fakeSynth{}, s)
-		delete(s.Voices, en)
-		if got := svc.language("This is English."); got != en {
+		v := voices()
+		svc, err := NewService(fakeDetector{"This is English.": {en, 0.9}}, &fakeSynth{}, v, de, testRate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delete(v, en)
+		if got := svc.(*service).language("This is English."); got != en {
 			t.Errorf("language = %s after the caller changed the map", got)
 		}
 	})
 }
 
-func newTestService(t *testing.T, d Detector, s Synthesizer, cfg Settings) *service {
+func newTestService(t *testing.T, d Detector, s Synthesizer) *service {
 	t.Helper()
-	svc, err := NewService(d, s, cfg)
+	svc, err := NewService(d, s, voices(), de, testRate, testPause)
 	if err != nil {
 		t.Fatal(err)
 	}
