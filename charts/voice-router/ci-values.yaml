@@ -1,0 +1,24 @@
+# Used by CI to render the chart with everything turned on.
+config:
+  speachesURL: http://speaches.example:8000
+networkPolicy:
+  enabled: true
+  from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: gateway
+  speaches:
+    to:
+      - ipBlock:
+          cidr: 192.0.2.10/32
+    ports:
+      - port: 8000
+        protocol: TCP
+  metricsFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+serviceMonitor:
+  enabled: true
+  labels:
+    release: kube-prometheus-stack

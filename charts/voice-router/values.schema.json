@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["config"],
+  "properties": {
+    "config": {
+      "type": "object",
+      "required": ["speachesURL", "voices"],
+      "properties": {
+        "speachesURL": {"type": "string", "pattern": "^https?://.+"},
+        "voices": {"type": "string", "minLength": 1},
+        "fallbackLanguage": {"type": "string", "pattern": "^[a-z]{2}$"},
+        "minConfidence": {"type": "string"},
+        "minWords": {"type": "string"},
+        "sampleRate": {"type": "string"},
+        "pause": {"type": "string"},
+        "speachesTimeout": {"type": "string"}
+      }
+    }
+  }
+}

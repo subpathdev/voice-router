@@ -1,0 +1,61 @@
+image:
+  repository: ghcr.io/subpathdev/voice-router
+  # Default: the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Settings, passed as environment variables (README: Configuration).
+config:
+  # Required. Base URL of speaches, e.g. http://speaches:8000.
+  speachesURL: ""
+  # lang=model:voice, comma-separated, at least two languages. Each model must be
+  # downloaded in speaches.
+  voices: "de=speaches-ai/piper-de_DE-thorsten-medium:thorsten,en=speaches-ai/piper-en_US-ryan-high:ryan"
+  # Language for unsure or short sentences
+  fallbackLanguage: de
+  # Detector confidence (0 to 1) and words a sentence needs to leave the fallback
+  minConfidence: "0.7"
+  minWords: "3"
+  # Hz asked of speaches and returned. Piper medium and high voices speak at 22050.
+  sampleRate: "22050"
+  # Silence where the language changes
+  pause: 150ms
+  # Per call to speaches, including waking its host if something in between does that
+  speachesTimeout: 170s
+
+service:
+  port: 8080
+
+# Restrict who may call the pod and where it may connect. The API has no
+# authentication of its own: put a gateway with authentication in front and allow
+# only that here.
+networkPolicy:
+  enabled: false
+  # Pods allowed to call port 8080, e.g. the gateway:
+  from: []
+  # - namespaceSelector:
+  #     matchLabels:
+  #       kubernetes.io/metadata.name: agentgateway-system
+  # Where speaches is: NetworkPolicy egress peers and ports. DNS is always allowed.
+  speaches:
+    to: []
+    # - ipBlock:
+    #     cidr: 10.42.0.1/32
+    ports: []
+    # - port: 11436
+    #   protocol: TCP
+  # Also allow Prometheus to scrape /metrics (port 8080) from these peers.
+  metricsFrom: []
+
+serviceMonitor:
+  enabled: false
+  labels: {}
+  interval: 60s
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 128Mi
+  limits:
+    # About 110 MB in use with the German and English detector models loaded.
+    memory: 256Mi

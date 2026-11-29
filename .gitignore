@@ -1,0 +1,5 @@
+# Build output
+/voice-router
+*.tgz
+# Local settings
+.env

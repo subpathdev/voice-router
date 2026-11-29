@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "voice-router.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "voice-router.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "voice-router.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: voice-router
+          image: {{ include "voice-router.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: LISTEN_ADDR
+              value: ":8080"
+            - name: SPEACHES_URL
+              value: {{ required "config.speachesURL is required" .Values.config.speachesURL | quote }}
+            - name: VOICES
+              value: {{ .Values.config.voices | quote }}
+            - name: FALLBACK_LANGUAGE
+              value: {{ .Values.config.fallbackLanguage | quote }}
+            - name: MIN_CONFIDENCE
+              value: {{ .Values.config.minConfidence | quote }}
+            - name: MIN_WORDS
+              value: {{ .Values.config.minWords | quote }}
+            - name: SAMPLE_RATE
+              value: {{ .Values.config.sampleRate | quote }}
+            - name: PAUSE
+              value: {{ .Values.config.pause | quote }}
+            - name: SPEACHES_TIMEOUT
+              value: {{ .Values.config.speachesTimeout | quote }}
+          ports:
+            - name: http
+              containerPort: 8080
+          # /healthz never calls speaches, so the probes don't wake its host.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}

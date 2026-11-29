@@ -1,0 +1,98 @@
+openapi: 3.0.3
+info:
+  title: voice-router
+  version: "1"
+  description: |
+    An OpenAI-compatible text-to-speech endpoint that reads each sentence with the voice
+    of its language. It cuts the input into sentences, detects each one's language offline
+    and has speaches speak each run of one language with that language's Piper voice.
+    The text is never logged.
+paths:
+  /v1/audio/speech:
+    post:
+      operationId: createSpeech
+      summary: Speak a text, switching voices by language
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSpeechRequest"
+      responses:
+        "200":
+          description: The audio.
+          content:
+            audio/wav:
+              schema:
+                type: string
+                format: binary
+            audio/pcm:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/Error"
+        "502":
+          $ref: "#/components/responses/Error"
+        "504":
+          $ref: "#/components/responses/Error"
+  /healthz:
+    get:
+      operationId: getHealth
+      summary: The process is up (doesn't call speaches, so it never wakes its host)
+      responses:
+        "200":
+          description: OK
+          content:
+            text/plain:
+              schema:
+                type: string
+components:
+  schemas:
+    CreateSpeechRequest:
+      type: object
+      required: [model, input]
+      properties:
+        model:
+          description: Must be "auto". The voice is chosen per sentence by language.
+          type: string
+          enum: [auto]
+        input:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        voice:
+          description: Accepted for compatibility and ignored.
+          type: string
+        response_format:
+          description: |
+            wav (default) or pcm (signed 16-bit little-endian mono at the configured
+            sample rate). Unlike OpenAI, the default is wav and mp3 is not offered.
+          type: string
+          enum: [wav, pcm]
+          default: wav
+        speed:
+          type: number
+          minimum: 0.25
+          maximum: 4
+          default: 1
+    Error:
+      description: OpenAI's error shape.
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type]
+          properties:
+            message:
+              type: string
+            type:
+              type: string
+  responses:
+    Error:
+      description: An error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"

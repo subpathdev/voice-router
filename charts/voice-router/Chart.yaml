@@ -1,0 +1,9 @@
+apiVersion: v2
+name: voice-router
+description: OpenAI-compatible text-to-speech endpoint that reads each sentence with the Piper voice of its language, through speaches.
+type: application
+# Both are set from the release version when CI packages the chart.
+version: 0.0.0
+appVersion: 0.0.0
+sources:
+  - https://github.com/subpathdev/voice-router
