@@ -1,0 +1,32 @@
+# Backstage catalog entry for this repository. Owner, system and the
+# components named here are defined in the lab catalog.
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: voice-router
+  description: OpenAI-compatible text-to-speech endpoint that reads each sentence with the voice of its language, in front of speaches.
+  annotations:
+    github.com/project-slug: subpathdev/voice-router
+  tags: [go, voice]
+spec:
+  type: service
+  lifecycle: experimental
+  owner: group:lab
+  system: jayantic
+  providesApis: [voice-router-api]
+  dependsOn: [component:speaches]
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata:
+  name: voice-router-api
+  description: POST /v1/audio/speech, OpenAI-compatible.
+  annotations:
+    github.com/project-slug: subpathdev/voice-router
+spec:
+  type: openapi
+  lifecycle: experimental
+  owner: group:lab
+  system: jayantic
+  definition:
+    $text: ./api/openapi.yaml
