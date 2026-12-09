@@ -3,7 +3,7 @@ module github.com/subpathdev/voice-router
 go 1.27.4
 
 require (
-	github.com/getkin/kin-openapi v0.153.0
+	github.com/getkin/kin-openapi v0.154.0
 	github.com/oapi-codegen/nethttp-middleware v1.3.1
 	github.com/oapi-codegen/runtime v1.9.1
 	github.com/pemistahl/lingua-go v1.4.0
