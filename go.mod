@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/oapi-codegen/nethttp-middleware v1.3.1
-	github.com/oapi-codegen/runtime v1.10.0
+	github.com/oapi-codegen/runtime v1.10.1
 	github.com/pemistahl/lingua-go v1.4.0
 	github.com/prometheus/client_golang v1.25.0
 )
